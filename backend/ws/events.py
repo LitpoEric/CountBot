@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.database import get_db
 from backend.modules.agent.loop import AgentLoop
 from backend.modules.session.manager import SessionManager
+from backend.utils.logger import log_protocol
 from backend.ws.connection import (
     ClientMessage,
     connection_manager,
@@ -404,6 +405,7 @@ async def websocket_event_loop(
             try:
                 # 接收消息
                 data = await websocket.receive_text()
+                log_protocol("ws_client_receive", {"connection_id": connection_id, "payload": data})
             except RuntimeError as e:
                 # 捕获 "WebSocket is not connected" 错误
                 if "not connected" in str(e).lower():

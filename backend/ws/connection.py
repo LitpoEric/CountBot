@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect, status
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from backend.utils.logger import log_protocol
 
 # 全局取消令牌管理器
 from backend.modules.agent.task_manager import CancellationToken
@@ -218,7 +219,12 @@ class ConnectionManager:
             return False
 
         try:
-            await websocket.send_text(message.to_json())
+            payload = message.to_json()
+            log_protocol(
+                "ws_server_send",
+                {"connection_id": connection_id, "payload": payload},
+            )
+            await websocket.send_text(payload)
             return True
         except Exception as e:
             logger.error(f"发送消息失败 (连接 {connection_id}): {e}")

@@ -1,13 +1,24 @@
 """日志配置"""
 
+import json
+import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
 # 日志目录
 LOG_DIR = Path(__file__).parent.parent.parent / "data" / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+# Dev 协议日志开关（默认关闭）
+DEV_PROTOCOL_LOG_ENABLED = os.getenv("COUNTBOT_DEV_PROTOCOL_LOG", "false").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 
 
 def setup_logger() -> None:
@@ -46,4 +57,31 @@ def setup_logger() -> None:
         encoding="utf-8",
     )
 
+    # 协议日志（仅 Dev 模式）
+    if DEV_PROTOCOL_LOG_ENABLED:
+        logger.add(
+            LOG_DIR / "protocol_{time:YYYY-MM-DD}.log",
+            format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {message}",
+            level="DEBUG",
+            rotation="00:00",
+            retention="7 days",
+            compression="zip",
+            encoding="utf-8",
+            filter=lambda record: record["extra"].get("protocol", False),
+        )
+        logger.info("Dev protocol logging enabled (COUNTBOT_DEV_PROTOCOL_LOG=true)")
+
     logger.info("日志系统初始化完成")
+
+
+def log_protocol(event: str, payload: Any) -> None:
+    """记录协议级日志（仅 Dev 协议日志开启时生效）。"""
+    if not DEV_PROTOCOL_LOG_ENABLED:
+        return
+
+    try:
+        body = json.dumps(payload, ensure_ascii=False, default=str)
+    except Exception:
+        body = repr(payload)
+
+    logger.bind(protocol=True).debug(f"{event} | {body}")

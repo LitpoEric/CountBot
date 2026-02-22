@@ -21,6 +21,7 @@ from backend.modules.config.loader import config_loader
 from backend.modules.providers.litellm_provider import LiteLLMProvider
 from backend.modules.session.manager import SessionManager
 from backend.modules.tools.registry import ToolRegistry
+from backend.utils.logger import log_protocol
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -148,6 +149,11 @@ async def get_agent_loop(db: AsyncSession = Depends(get_db)) -> AgentLoop:
         skills_dir = workspace / "skills"
         skills_dir.mkdir(parents=True, exist_ok=True)
         skills = SkillsLoader(skills_dir)
+
+        # 初始化工作区文档管理器
+        from backend.modules.agent.workspace_role import WorkspaceManager
+        workspace_manager = WorkspaceManager(workspace)
+        workspace_manager.seed_templates()
         
         # 初始化上下文构建器
         context_builder = ContextBuilder(
@@ -155,6 +161,7 @@ async def get_agent_loop(db: AsyncSession = Depends(get_db)) -> AgentLoop:
             memory=memory,
             skills=skills,
             persona_config=config.persona,
+            workspace_manager=workspace_manager,
         )
         
         # 初始化对话总结器
@@ -343,6 +350,15 @@ async def send_message(
         HTTPException: 会话不存在或处理失败
     """
     try:
+        log_protocol(
+            "http_chat_send_request",
+            {
+                "session_id": request.session_id,
+                "message": request.message,
+                "attachments": request.attachments or [],
+            },
+        )
+
         # 验证会话是否存在并获取会话信息（包括总结）
         from sqlalchemy import select
         from backend.models.session import Session

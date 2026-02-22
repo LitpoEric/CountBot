@@ -5,6 +5,7 @@ import os
 from typing import AsyncIterator, Any
 from loguru import logger
 from .base import LLMProvider, StreamChunk, ToolCall
+from backend.utils.logger import log_protocol
 
 
 class LiteLLMProvider(LLMProvider):
@@ -152,6 +153,18 @@ class LiteLLMProvider(LLMProvider):
             request_params.update(kwargs)
             
             logger.debug(f"LiteLLM params: {json.dumps({k: v for k, v in request_params.items() if k not in ['api_key', 'messages']}, ensure_ascii=False)}")
+            # Dev 协议日志：完整请求协议（脱敏 api_key）
+            log_protocol(
+                "llm_request",
+                {
+                    "model": request_params.get("model"),
+                    "messages": request_params.get("messages"),
+                    "tools": request_params.get("tools"),
+                    "temperature": request_params.get("temperature"),
+                    "max_tokens": request_params.get("max_tokens"),
+                    "api_base": request_params.get("api_base"),
+                },
+            )
             response = await litellm.acompletion(**request_params)
             
             tool_call_buffer: dict[str, dict[str, Any]] = {}
@@ -170,11 +183,13 @@ class LiteLLMProvider(LLMProvider):
                 
                 # 处理内容增量
                 if hasattr(delta, "content") and delta.content:
+                    log_protocol("llm_response_content_chunk", {"content": delta.content})
                     yield StreamChunk(content=delta.content)
                 
                 # 处理推理内容（思考模型如 DeepSeek-R1、Kimi 等）
                 if hasattr(delta, "reasoning_content") and delta.reasoning_content:
                     reasoning_buffer += delta.reasoning_content
+                    log_protocol("llm_response_reasoning_chunk", {"reasoning_content": delta.reasoning_content})
                     yield StreamChunk(reasoning_content=delta.reasoning_content)
                 
                 # 处理工具调用增量
@@ -236,6 +251,14 @@ class LiteLLMProvider(LLMProvider):
                                     arguments=arguments
                                 )
                             )
+                            log_protocol(
+                                "llm_response_tool_call",
+                                {
+                                    "id": tc_data["id"],
+                                    "name": tc_data["name"],
+                                    "arguments": arguments,
+                                },
+                            )
                     
                     # 发送完成信号
                     usage_dict = None
@@ -249,6 +272,10 @@ class LiteLLMProvider(LLMProvider):
                     yield StreamChunk(
                         finish_reason=choice.finish_reason,
                         usage=usage_dict
+                    )
+                    log_protocol(
+                        "llm_response_done",
+                        {"finish_reason": choice.finish_reason, "usage": usage_dict},
                     )
         
         except Exception as e:

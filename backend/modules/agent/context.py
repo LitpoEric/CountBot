@@ -3,6 +3,7 @@
 import base64
 import mimetypes
 import platform
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,11 +20,13 @@ class ContextBuilder:
         memory=None,
         skills=None,
         persona_config=None,
+        workspace_manager=None,
     ):
         self.workspace = workspace
         self.memory = memory
         self.skills = skills
         self.persona_config = persona_config
+        self.workspace_manager = workspace_manager
         
         logger.debug(f"ContextBuilder initialized with workspace: {workspace}")
 
@@ -35,8 +38,17 @@ class ContextBuilder:
         
         # 1. 核心身份（包含所有必要的指导原则）
         parts.append(self._get_identity())
+
+        # 2. 工作区文档上下文（SOUL/IDENTITY/USER/TOOLS/AGENTS 或 BOOTSTRAP）
+        if self.workspace_manager:
+            try:
+                ws_context = self.workspace_manager.build_session_context()
+                if ws_context:
+                    parts.append(f"# 工作区上下文\n\n{ws_context}")
+            except Exception as e:
+                logger.warning(f"Failed to load workspace docs: {e}")
         
-        # 2. 技能系统
+        # 3. 技能系统
         if self.skills:
             try:
                 # 3.1 自动加载的技能（always=true）
@@ -72,18 +84,44 @@ class ContextBuilder:
         runtime = f"{'macOS' if system == 'Darwin' else system} {platform.machine()}, Python {platform.python_version()}"
         
         # 从配置中获取用户信息
-        ai_name = "小C"  # 默认值
-        user_name = "主任"    # 默认值
+        ai_name = None
+        user_name = None
         user_address = ""     # 默认值
         personality = "professional"  # 默认值
         custom_personality = ""
+
+        # 优先读取工作区文档中的身份信息
+        if self.workspace_manager:
+            try:
+                identity_doc = self.workspace_manager.read_doc("IDENTITY.md")
+                if identity_doc:
+                    name_value = self._extract_markdown_field(identity_doc, ["名称", "Name"])
+                    if name_value:
+                        ai_name = name_value
+            except Exception as e:
+                logger.warning(f"Failed to parse IDENTITY.md: {e}")
+
+            try:
+                user_doc = self.workspace_manager.read_doc("USER.md")
+                if user_doc:
+                    user_value = self._extract_markdown_field(
+                        user_doc,
+                        ["姓名", "Name", "称呼方式", "What to call them"],
+                    )
+                    if user_value:
+                        user_name = user_value
+            except Exception as e:
+                logger.warning(f"Failed to parse USER.md: {e}")
         
         if self.persona_config:
-            ai_name = self.persona_config.ai_name or "小C"
-            user_name = self.persona_config.user_name or "用户"
+            ai_name = ai_name or self.persona_config.ai_name
+            user_name = user_name or self.persona_config.user_name
             user_address = getattr(self.persona_config, 'user_address', '') or ""
             personality = self.persona_config.personality or "professional"
             custom_personality = self.persona_config.custom_personality or ""
+
+        ai_name = ai_name or "小C"
+        user_name = user_name or "主任"
         
         # 使用新的性格配置系统
         from backend.modules.agent.personalities import get_personality_prompt
@@ -155,6 +193,25 @@ class ContextBuilder:
 - **子代理**: 对于耗时或复杂任务，使用 spawn 工具创建子代理处理"""
         
         return identity
+
+    def _extract_markdown_field(self, content: str, field_names: list[str]) -> str | None:
+        """从 markdown 列表项中提取字段值。
+
+        兼容格式：
+        - **名称：** 小C
+        - **Name:** XiaoC
+        """
+        for field in field_names:
+            pattern = rf"-\s*\*\*{re.escape(field)}\s*[：:]\*\*\s*(.+)"
+            match = re.search(pattern, content, flags=re.IGNORECASE)
+            if not match:
+                continue
+            value = match.group(1).strip()
+            # 忽略模板占位和空值
+            if not value or value.startswith("_(") or value in {"_", "-"}:
+                continue
+            return value
+        return None
 
     def build_messages(
         self,

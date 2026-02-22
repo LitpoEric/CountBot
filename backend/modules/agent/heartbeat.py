@@ -34,6 +34,7 @@ class HeartbeatService:
         model: str,
         workspace: Path,
         db_session_factory,
+        workspace_manager=None,
         ai_name: str = "小C",
         user_name: str = "主人",
         user_address: str = "",
@@ -48,6 +49,7 @@ class HeartbeatService:
         self.model = model
         self.workspace = workspace
         self.db_session_factory = db_session_factory
+        self.workspace_manager = workspace_manager
         self.ai_name = ai_name
         self.user_name = user_name
         self.user_address = user_address
@@ -89,9 +91,10 @@ class HeartbeatService:
         1. 时间窗口检查（北京时间免打扰时段）
         2. 今日已发检查
         3. 用户空闲检查（>= idle_threshold_hours）
-        4. 随机概率（让时间分布自然）
-        5. LLM 生成问候
-        6. 返回问候语，由 CronExecutor 负责渠道投递
+        4. 任务式心跳（HEARTBEAT.md）
+        5. 随机概率（让时间分布自然）
+        6. LLM 生成问候
+        7. 返回问候语，由 CronExecutor 负责渠道投递
         """
         now = self._now_shanghai()
 
@@ -113,27 +116,94 @@ class HeartbeatService:
             logger.debug(f"Heartbeat skipped: idle {idle_hours}h < threshold {self.idle_threshold_hours}h")
             return ""
 
-        # 4. 随机概率
+        # 4. HEARTBEAT.md 任务模式（有任务时优先执行）
+        heartbeat_result = await self._execute_workspace_heartbeat_tasks()
+        if heartbeat_result:
+            self._mark_today_greet_count(today, greet_count + 1)
+            logger.info(
+                f"Heartbeat task executed (#{greet_count + 1}/{self.max_greets_per_day}): "
+                f"{heartbeat_result[:60]}"
+            )
+            return heartbeat_result
+
+        # 5. 随机概率
         if random.random() > DEFAULT_GREET_PROBABILITY:
             logger.debug("Heartbeat skipped: random probability")
             return ""
 
-        # 5. 生成问候
+        # 6. 生成问候
         logger.info(f"Heartbeat triggered: idle {idle_hours:.1f}h, Beijing time {now.strftime('%H:%M')}, greet #{greet_count + 1}")
         greeting = await self._generate_greeting(now, idle_hours)
         if not greeting:
             return ""
 
         # 更新今日问候计数
-        self._greet_count_today[today] = greet_count + 1
-        # 清理旧日期的计数（保留最近3天）
+        self._mark_today_greet_count(today, greet_count + 1)
+        
+        logger.info(f"Heartbeat greeting generated (#{greet_count + 1}/{self.max_greets_per_day}): {greeting[:60]}")
+        return greeting
+
+    def _mark_today_greet_count(self, today: str, count: int) -> None:
+        """更新当日计数并清理历史数据。"""
+        self._greet_count_today[today] = count
         if len(self._greet_count_today) > 3:
             old_dates = sorted(self._greet_count_today.keys())[:-3]
             for old_date in old_dates:
                 del self._greet_count_today[old_date]
-        
-        logger.info(f"Heartbeat greeting generated (#{greet_count + 1}/{self.max_greets_per_day}): {greeting[:60]}")
-        return greeting
+
+    async def _execute_workspace_heartbeat_tasks(self) -> str:
+        """读取并执行工作区 HEARTBEAT.md 任务。
+
+        返回值：
+        - 空字符串：无任务 / 无需触达用户
+        - 非空字符串：需要发送给用户的心跳消息
+        """
+        if not self.workspace_manager:
+            return ""
+
+        try:
+            tasks = self.workspace_manager.get_heartbeat_tasks()
+        except Exception as e:
+            logger.warning(f"Failed to read HEARTBEAT.md tasks: {e}")
+            return ""
+
+        if not tasks:
+            return ""
+
+        now = self._now_shanghai().strftime("%Y-%m-%d %H:%M")
+        prompt = f"""你是 CountBot 的心跳任务执行器。请严格执行以下 HEARTBEAT.md 任务清单。
+
+当前时间（北京时间）：{now}
+任务清单：
+{tasks}
+
+规则：
+1. 先判断是否真的需要触达用户。
+2. 如果没有需要提醒或汇报的事项，只输出：HEARTBEAT_OK
+3. 如果有需要触达用户的事项，输出一条简短中文消息（不超过120字）。
+4. 不要输出推理过程，不要输出多段文本。"""
+
+        try:
+            parts: list[str] = []
+            async for chunk in self.provider.chat_stream(
+                messages=[{"role": "user", "content": prompt}],
+                model=self.model,
+                temperature=0.3,
+            ):
+                if chunk.is_content and chunk.content:
+                    parts.append(chunk.content)
+
+            result = "".join(parts).strip()
+            if not result:
+                return ""
+            if result.upper() == "HEARTBEAT_OK":
+                return ""
+            if len(result) > 200:
+                return result[:200]
+            return result
+        except Exception as e:
+            logger.error(f"Failed to execute HEARTBEAT.md tasks: {e}")
+            return ""
 
     async def _get_user_idle_hours(self) -> Optional[float]:
         """查询所有会话中用户最近一条消息的时间，计算空闲时长"""

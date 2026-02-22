@@ -23,6 +23,7 @@ def _create_shared_components(config):
     from backend.modules.agent.memory import MemoryStore
     from backend.modules.agent.skills import SkillsLoader
     from backend.modules.agent.subagent import SubagentManager
+    from backend.modules.agent.workspace_role import WorkspaceManager
     from backend.modules.tools.setup import register_all_tools
 
     logger.info("Getting provider metadata...")
@@ -58,6 +59,12 @@ def _create_shared_components(config):
 
     logger.info("Initializing memory store...")
     memory = MemoryStore(memory_dir)
+
+    logger.info("Initializing workspace manager...")
+    workspace_manager = WorkspaceManager(workspace)
+    seeded_templates = workspace_manager.seed_templates()
+    if seeded_templates:
+        logger.info(f"Seeded workspace templates: {', '.join(seeded_templates)}")
     
     logger.info("Loading skills...")
     skills = SkillsLoader(skills_dir)
@@ -68,6 +75,7 @@ def _create_shared_components(config):
         memory=memory,
         skills=skills,
         persona_config=config.persona,
+        workspace_manager=workspace_manager,
     )
 
     logger.info("Creating subagent manager...")
@@ -110,6 +118,7 @@ def _create_shared_components(config):
         tool_params=tool_params,
         memory=memory,
         skills=skills,
+        workspace_manager=workspace_manager,
     )
 
 
@@ -232,6 +241,7 @@ async def lifespan(app: FastAPI):
         model=config.model.model,
         workspace=shared["workspace"],
         db_session_factory=db_session_factory,
+        workspace_manager=shared["workspace_manager"],
         ai_name=config.persona.ai_name or "小C",
         user_name=config.persona.user_name or "主人",
         user_address=config.persona.user_address or "",
@@ -274,6 +284,29 @@ async def lifespan(app: FastAPI):
     await ensure_heartbeat_job(db_session_factory, heartbeat_config=heartbeat_config)
     await scheduler.trigger_reschedule()
     logger.info("Heartbeat job ensured")
+
+    # 启动检查任务（BOOT.md）
+    workspace_manager = shared["workspace_manager"]
+    boot_tasks = workspace_manager.get_boot_tasks()
+    if boot_tasks:
+        logger.info("BOOT.md tasks detected, scheduling startup boot check")
+
+        async def _run_boot_tasks() -> None:
+            try:
+                response = await cron_agent.process_direct(
+                    content=boot_tasks,
+                    session_id="system:boot",
+                    channel="system",
+                    chat_id="boot",
+                )
+                workspace_manager.mark_boot_run()
+                if response:
+                    logger.info(f"BOOT.md task completed: {response[:120]}")
+            except Exception as e:
+                logger.warning(f"BOOT.md task execution failed: {e}")
+
+        task = asyncio.create_task(_run_boot_tasks())
+        app.state.background_tasks.append(task)
 
     app.state.cron_scheduler = scheduler
     app.state.cron_executor = cron_executor
